@@ -1,0 +1,491 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="spine/spine-player.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #stage { position: fixed; inset: 0; }
+  #dbg { position: fixed; border: 2px solid #f0f; border-radius: 50%; pointer-events: none; display: none; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="dbg"></div>
+<script src="spine/spine-player.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d);
+  const FPS = num("fps", 30); // 0 = no limit
+if (FPS > 0) {
+  const raf = window.requestAnimationFrame.bind(window);
+  let last = 0;
+  window.requestAnimationFrame = (cb) =>
+    setTimeout(() => raf((t) => { last = performance.now(); cb(t); }),
+      Math.max(0, 1000 / FPS - (performance.now() - last) - 8));
+}
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  // <helpers> pure functions, no DOM/spine access
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  // Talk_01_A/M, Talk_02_A/M ... -> [1, 2, ...]
+  function talkIndices(names) {
+    const set = new Set();
+    for (const n of names) {
+      const m = /^Talk_(\d+)_[AM]$/i.exec(n);
+      if (m) set.add(parseInt(m[1], 10));
+    }
+    return [...set].sort((a, b) => a - b);
+  }
+
+  // Pat_01_A (intro) -> Pat_02_A (loop) -> PatEnd_01_A (end); same for _M.
+  // Some students have variants: Pat2_01_A, ...
+  function touchVariants(names, prefix) {
+    const re = new RegExp(`^${prefix}(\\d*)_01(_[AM])?$`, "i");
+    const v = new Set();
+    for (const n of names) {
+      const m = re.exec(n);
+      if (m) v.add(m[1]);
+    }
+    return v.size ? [...v] : [""];
+  }
+  function touchNames(prefix, suffix, variant) {
+    const bare = suffix === "_M"; // mouth clips are sometimes stored without _M
+    const name = prefix + variant;
+    const ends = [`${name}End_01`, `${name}_End_01`, ...(variant ? [`${prefix}End${variant}_01`] : [])];
+    return {
+      intro: [`${name}_01${suffix}`, ...(bare ? [`${name}_01`] : [])],
+      loop: [`${name}_02${suffix}`, ...(bare ? [`${name}_02`] : [])],
+      end: [...ends.map((e) => e + suffix), ...(bare ? ends : [])],
+    };
+  }
+  // </helpers>
+
+  // Forward logs to the terminal (script message handler in ba-wallpaper.py)
+  const log = (...a) => {
+    const s = a.join(" ");
+    console.log(s);
+    try { window.webkit.messageHandlers.log.postMessage(s); } catch (e) {}
+  };
+  window.onerror = (m, src, line) => log("js error:", m, src, line);
+
+  if (q.get("bg")) document.body.style.background = q.get("bg");
+  const stage = document.getElementById("stage");
+
+  // Pointer position, normalized to the screen (0..1). Fed by Python (global
+  // cursor) and by mousemove (works in --window mode).
+  let ptr = null;
+  window.setPointer = (x, y) => { ptr = { x, y }; };
+  window.addEventListener("mousemove", (e) => {
+    ptr = { x: e.clientX / innerWidth, y: e.clientY / innerHeight };
+  });
+
+  // Tracks used for interactions (same layout as the game's own setup)
+  const TRACK_TALK_BODY = 20, TRACK_TALK_MOUTH = 21, TRACK_TOUCH_MOUTH = 22, TRACK_TOUCH_BODY = 23;
+
+  if (typeof spine === "undefined") { /* node test harness only */ }
+  else new spine.SpinePlayer("stage", {
+    skelUrl: "/model/" + q.get("skel"),
+    atlasUrl: "/model/" + q.get("atlas"),
+    alpha: true,
+    backgroundColor: "#00000000",
+    premultipliedAlpha: q.get("pma") === "1",
+    showControls: false,
+    showLoading: false,
+    success: (player) => {
+      const skel = player.skeleton;
+      const st = player.animationState;
+      const names = skel.data.animations.map((a) => a.name);
+      const has = (n) => names.includes(n);
+      const dur = (n) => skel.data.findAnimation(n).duration;
+  //    log("animations:", names.join(", "));
+
+      // ---------- idle + fit ----------
+      const wanted = q.get("anim");
+      const idle =
+        (wanted && has(wanted) && wanted) ||
+        (has("Idle_01") && "Idle_01") ||
+        names.find((n) => /idle/i.test(n) && !/start/i.test(n)) ||
+        names[0];
+
+      // cover: fill the screen, crop the overflow (fx/fy choose what stays)
+      // contain: show everything, the background color fills the rest
+      const b = player.calculateAnimationViewport(idle);
+      const aspect = stage.clientWidth / stage.clientHeight;
+      const fit = q.get("fit") || "cover";
+      const zoom = num("zoom", 1);
+      const fx = num("fx", 0.5); // 0 = keep left side, 1 = keep right side
+      const fy = num("fy", 0.3); // 0 = keep top, 1 = keep bottom
+      let vp = b;
+      if (fit === "cover") {
+        let vw, vh;
+        if (b.width / b.height > aspect) { vh = b.height; vw = vh * aspect; }
+        else { vw = b.width; vh = vw / aspect; }
+        vw /= zoom; vh /= zoom;
+        // Spine world is y-up, so "keep top" means a larger viewport y
+        vp = {
+          x: b.x + (b.width - vw) * fx,
+          y: b.y + (b.height - vh) * (1 - fy),
+          width: vw,
+          height: vh,
+        };
+      }
+      Object.assign(player.config.viewport, vp, {
+        padLeft: 0, padRight: 0, padTop: 0, padBottom: 0, transitionTime: 0.001,
+      });
+      player.setAnimation(idle, true);
+    //  log("idle:", idle, "viewport:", JSON.stringify(vp));
+
+      // Optional lobby intro: Start_Idle_01 (carries its own voice line), then idle
+      const introName = names.find((n) => n.toLowerCase() === "start_idle_01");
+      if (q.get("intro") === "1" && introName) {
+        st.setAnimation(0, introName, false);
+        st.addAnimation(0, idle, true, 0);
+        log("intro:", introName);
+      }
+
+      // ---------- voice ----------
+    // ---------- voice ----------
+      let voice = new Audio();
+      let voiceUnlocked = false;
+      let pendingVoice = null;
+
+      voice.preload = "auto";
+
+      function playVoice(file) {
+          if (!voiceUnlocked) {
+              pendingVoice = file;
+              return;
+          }
+
+          voice.pause();
+          voice.src = "/voice/" + encodeURIComponent(file);
+          voice.volume = clamp(num("vvol", 1), 0, 1);
+
+          voice.play().catch(e => {
+              log("voice play failed:", file, String(e));
+          });
+      }
+
+      // Unlock audio from an actual user interaction.
+function unlockVoice() {
+    if (voiceUnlocked) return;
+
+    const oldVolume = voice.volume;
+
+    voice.volume = 0;
+    voice.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+    voice.play().then(() => {
+        voice.pause();
+        voice.currentTime = 0;
+        voice.removeAttribute("src");
+        voice.load();
+
+        voice.volume = oldVolume;
+        voiceUnlocked = true;
+
+        log("voice: audio ok");
+
+        if (pendingVoice) {
+            const file = pendingVoice;
+            pendingVoice = null;
+            playVoice(file);
+        }
+    }).catch(e => {
+        log("voice failed:", String(e));
+    });
+}
+
+      window.addEventListener("pointerdown", unlockVoice, { once: true });
+      window.addEventListener("keydown", unlockVoice, { once: true });
+
+		let lastVoice = "";
+		let lastVoiceAt = 0;
+
+      if (q.get("voice") === "1") {
+          st.addListener({
+              event: (entry, ev) => {
+                  if (!ev.data || ev.data.name !== "Talk") return;
+
+                  const key = ev.stringValue || ev.data.stringValue;
+                  if (!key) return;
+
+                  const file = (key + ".ogg").toLowerCase();
+                  const now = performance.now();
+
+                  if (file === lastVoice && now - lastVoiceAt < 400) return;
+
+                  lastVoice = file;
+                  lastVoiceAt = now;
+
+                  playVoice(file);
+                  log("voice:", file);
+              },
+          });
+
+          log("voice: enabled");
+      }
+
+      // world -> screen (handles letterboxing in contain mode too)
+      const toScreen = (wx, wy) => {
+        const W = stage.clientWidth, H = stage.clientHeight;
+        const s = Math.min(W / vp.width, H / vp.height);
+        return {
+          x: W / 2 + (wx - (vp.x + vp.width / 2)) * s,
+          y: H / 2 - (wy - (vp.y + vp.height / 2)) * s,
+          s,
+        };
+      };
+
+      // ---------- bones ----------
+      const pick = (param, ...res) => {
+        const n = q.get(param);
+        if (n) {
+          const f = skel.findBone(n);
+          if (f) return f;
+          log("bone not found:", n);
+        }
+        for (const re of res) {
+          const f = skel.bones.find((x) => re.test(x.data.name));
+          if (f) return f;
+        }
+        return null;
+      };
+      // IK targets the game itself uses: Touch_Eye (gaze), Touch_Point (head pat)
+      const touchEye = pick("teye", /^touch_eye$/i, /^touch_eye_key$/i);
+      const touchPoint = pick("tpoint", /^touch_point$/i, /^touch_point_key$/i);
+      // fallback when the IK targets are missing
+      const eyeL = pick("eyel", /^l_?eye(_\d+)*$/i, /^l_?eye/i);
+      const eyeR = pick("eyer", /^r_?eye(_\d+)*$/i, /^r_?eye/i);
+      const neck = pick("neck", /^neck(_\d+)*$/i, /^neck/i);
+      const headRot = pick("headbone", /^head_rot$/i, /^head$/i);
+      const nm = (x) => (x ? x.data.name : "-");
+    //  log("bones: Touch_Eye=" + nm(touchEye) + " Touch_Point=" + nm(touchPoint) +
+  //        " eyeL=" + nm(eyeL) + " eyeR=" + nm(eyeR) + " neck=" + nm(neck) + " head=" + nm(headRot));
+  //    log("related bones:", skel.bones.map((x) => x.data.name)
+  //        .filter((n) => /eye|neck|head|halo|face|touch/i.test(n)).join(", "));
+
+      // Offsets are applied on top of whatever the animation wrote this frame.
+      // If the animation did not touch the bone, its value is still the one we
+      // wrote last frame, so we keep the remembered base instead of stacking.
+      const mk = (bone) => bone && { bone, bx: bone.x, by: bone.y, br: bone.rotation, lx: NaN, ly: NaN, lr: NaN };
+      const apply = (t, dx, dy, dr) => {
+        const bn = t.bone;
+        if (bn.x !== t.lx) t.bx = bn.x;
+        if (bn.y !== t.ly) t.by = bn.y;
+        if (bn.rotation !== t.lr) t.br = bn.rotation;
+        bn.x = t.bx + dx; bn.y = t.by + dy; bn.rotation = t.br + dr;
+        t.lx = bn.x; t.ly = bn.y; t.lr = bn.rotation;
+      };
+      // world-space delta -> bone-local delta (inverse of the parent's matrix)
+      const toLocal = (bone, wx, wy) => {
+        const p = bone.parent;
+        if (!p) return { x: wx, y: wy };
+        const det = p.a * p.d - p.b * p.c || 1;
+        return { x: (p.d * wx - p.b * wy) / det, y: (-p.c * wx + p.a * wy) / det };
+      };
+      // Smoothed offset for one IK target bone
+      const mkCtl = (bone, lim) => bone && bone.parent
+        ? { t: mk(bone), lim, cx: 0, cy: 0, tx: 0, ty: 0 } : null;
+      // Official EyeIK clamp (parent-local units, asymmetric)
+      const eyeMul = num("eye", 1);
+      const ctlEye = mkCtl(touchEye, { minX: -48.1 * eyeMul, maxX: 79.0 * eyeMul, minY: -57.2 * eyeMul, maxY: 98.3 * eyeMul });
+      const patMul = num("patmove", 1);
+      const ctlPat = mkCtl(touchPoint, { minX: -60 * patMul, maxX: 60 * patMul, minY: -60 * patMul, maxY: 60 * patMul });
+      // unit direction in screen terms (x right, y down) -> target local offset
+      const aim = (ctl, dx, dy) => {
+        if (!ctl) return;
+        const len = Math.hypot(dx, dy);
+        if (len > 1) { dx /= len; dy /= len; }
+        const l = toLocal(ctl.t.bone, dx, -dy); // screen y is down, world y is up
+        ctl.tx = l.x * (l.x >= 0 ? ctl.lim.maxX : -ctl.lim.minX);
+        ctl.ty = l.y * (l.y >= 0 ? ctl.lim.maxY : -ctl.lim.minY);
+      };
+      const stepCtl = (ctl, k) => {
+        if (!ctl) return;
+        ctl.cx += (ctl.tx - ctl.cx) * k;
+        ctl.cy += (ctl.ty - ctl.cy) * k;
+        apply(ctl.t, ctl.cx, ctl.cy, 0);
+      };
+
+      // Fallback look-at (moves the eye bones directly)
+      const tEyeL = mk(eyeL), tEyeR = mk(eyeR), tNeck = mk(neck);
+      const eyeAmp = 0.006 * b.height * eyeMul;
+      const neckDeg = num("neckdeg", 2.5);
+
+      const headBone = (eyeL && eyeR) ? null : (eyeL || eyeR || headRot || neck);
+      const headWorld = () => {
+        if (eyeL && eyeR) return { x: (eyeL.worldX + eyeR.worldX) / 2, y: (eyeL.worldY + eyeR.worldY) / 2 };
+        return headBone ? { x: headBone.worldX, y: headBone.worldY } : null;
+      };
+
+      // ---------- state shared by interactions ----------
+      let busyUntil = 0; // talking until this time (performance.now)
+      const talking = () => performance.now() < busyUntil;
+      let patting = false, patEnding = 0, pressPtr = null, patVariant = "";
+
+      // ---------- pat (head) ----------
+      const patVariants = touchVariants(names, "Pat");
+      const hasPatAnims = names.some((n) => /^Pat\d*_01/i.test(n));
+  //    log("pat variants:", patVariants.map((v) => "Pat" + v).join(", "),
+  //        "| anims:", hasPatAnims ? "yes" : "none", "| head target:", nm(touchPoint));
+      const patR = num("patr", 1);
+      const patArea = () => {
+        const h = headWorld();
+        if (!h) return null;
+        // a bit above the eyes: face + hat/hair
+        const c = toScreen(h.x, h.y + 0.05 * b.height);
+        return { x: c.x, y: c.y, r: 0.15 * b.height * patR * c.s };
+      };
+      const touchTracks = [[TRACK_TOUCH_MOUTH, "_M"], [TRACK_TOUCH_BODY, "_A"]];
+      const playTouch = (variant, isStart) => {
+        for (const [track, suffix] of touchTracks) {
+          const t = touchNames("Pat", suffix, variant);
+          const intro = t.intro.find(has), loop = t.loop.find(has), end = t.end.find(has);
+          if (isStart) {
+            if (!intro) { st.setEmptyAnimation(track, 0.2); continue; }
+            st.setAnimation(track, intro, false);
+            if (loop) st.addAnimation(track, loop, true, 0).mixDuration = 0;
+          } else if (end) {
+            st.setAnimation(track, end, false);
+            st.addEmptyAnimation(track, 0.2, 0);
+          } else {
+            st.setEmptyAnimation(track, 0.2);
+          }
+        }
+      };
+      const endPat = () => {
+        if (!patting) return;
+        patting = false;
+        pressPtr = null;
+        playTouch(patVariant, false);
+        // PatEnd may still be playing; a click may interrupt it (as in the game)
+        let d = 0;
+        for (const [, suffix] of touchTracks) {
+          const e = touchNames("Pat", suffix, patVariant).end.find(has);
+          if (e) d = Math.max(d, dur(e));
+        }
+        patEnding = performance.now() + (d + 0.2) * 1000;
+        log("pat end");
+      };
+
+      // ---------- talk: strictly sequential Talk_01 -> Talk_02 -> ... ----------
+      // Body (_A) and mouth (_M) are separate clips on separate tracks;
+      // TalkEnd_NN_* is queued after the main clip when it exists. After the
+      // last index the sequence wraps around to the first one.
+      const talkList = talkIndices(names);
+      let talkPos = 0;
+      log("talk sequence:", talkList.map((i) => "Talk_" + pad2(i)).join(" -> ") || "none");
+      const playTalk = () => {
+        if (!talkList.length || talking() || patting) return;
+        if (performance.now() < patEnding) { // interrupt a finishing pat
+          for (const [track] of touchTracks) st.setEmptyAnimation(track, 0.1);
+          patEnding = 0;
+        }
+        const nn = pad2(talkList[talkPos]);
+        let d = 0;
+        for (const [track, suffix] of [[TRACK_TALK_BODY, "_A"], [TRACK_TALK_MOUTH, "_M"]]) {
+          const main = "Talk_" + nn + suffix;
+          const end = "TalkEnd_" + nn + suffix;
+          if (!has(main)) continue;
+          st.setAnimation(track, main, false);
+          let total = dur(main);
+          if (has(end)) { st.addAnimation(track, end, false, 0); total += dur(end); }
+          st.addEmptyAnimation(track, 0.25, 0);
+          d = Math.max(d, total);
+        }
+        busyUntil = performance.now() + (d + 0.25) * 1000;
+        log("talk:", "Talk_" + nn, "(" + (talkPos + 1) + "/" + talkList.length + ")");
+        talkPos = (talkPos + 1) % talkList.length;
+      };
+
+      // ---------- input ----------
+      let downWasPat = false;
+      window.addEventListener("mousedown", (e) => {
+        const a = patArea();
+        const inArea = !!(a && Math.hypot(e.clientX - a.x, e.clientY - a.y) <= a.r);
+        downWasPat = inArea && !talking() && (hasPatAnims || !!ctlPat);
+        if (downWasPat) {
+          patting = true;
+          pressPtr = { x: e.clientX, y: e.clientY };
+          patVariant = patVariants[Math.floor(Math.random() * patVariants.length)];
+          if (hasPatAnims) playTouch(patVariant, true);
+          log("pat start");
+        }
+      });
+      window.addEventListener("mouseup", endPat);
+      window.addEventListener("blur", endPat);
+      window.addEventListener("click", () => { if (!downWasPat) playTalk(); });
+
+      // ---------- per-frame look-at / head follow ----------
+      const dbg = q.get("dbg") === "1" ? document.getElementById("dbg") : null;
+      let sx = 0, sy = 0, lastT = performance.now(), ready = false;
+      const update = () => {
+        if (!ready) return;
+        const W = stage.clientWidth, H = stage.clientHeight;
+        const now = performance.now();
+        const dt = Math.min(0.1, (now - lastT) / 1000);
+        lastT = now;
+        const k = 1 - Math.exp(-dt * 10);
+
+        if (dbg) {
+          const a = patArea();
+          if (a) {
+            dbg.style.display = "block";
+            dbg.style.left = a.x - a.r + "px"; dbg.style.top = a.y - a.r + "px";
+            dbg.style.width = dbg.style.height = a.r * 2 + "px";
+          }
+        }
+        const h = headWorld();
+        if (!ptr || !h) {
+          stepCtl(ctlEye, k); stepCtl(ctlPat, k);
+          return;
+        }
+        const hs = toScreen(h.x, h.y);
+        let tx = clamp((ptr.x * W - hs.x) / (W * 0.35), -1, 1);
+        let ty = clamp((ptr.y * H - hs.y) / (H * 0.35), -1, 1);
+        // the game disables gaze while a talk clip is playing
+        if (talking()) { tx = 0; ty = 0; }
+        sx += (tx - sx) * k;
+        sy += (ty - sy) * k;
+
+        if (ctlEye) {
+          aim(ctlEye, sx, sy);
+          stepCtl(ctlEye, k);
+        } else {
+          // fallback: move the eye bones directly
+          const wx = sx * eyeAmp, wy = -sy * eyeAmp;
+          [tEyeL, tEyeR].forEach((t) => {
+            if (!t) return;
+            const l = toLocal(t.bone, wx, wy);
+            apply(t, l.x, l.y, 0);
+          });
+        }
+
+        if (ctlPat) {
+          // head follows the pointer while patting, relaxes back afterwards
+          if (patting && pressPtr) {
+            const m = 0.12 * Math.min(W, H);
+            aim(ctlPat, clamp((ptr.x * W - pressPtr.x) / m, -1, 1), clamp((ptr.y * H - pressPtr.y) / m, -1, 1));
+          } else {
+            ctlPat.tx = 0; ctlPat.ty = 0;
+          }
+          stepCtl(ctlPat, k);
+        } else if (tNeck) {
+          apply(tNeck, 0, 0, -sx * neckDeg * (patting ? 2.5 : 1));
+        }
+      };
+      const origUpdate = skel.updateWorldTransform;
+      skel.updateWorldTransform = function () {
+        update();
+        return origUpdate.apply(this, arguments);
+      };
+      ready = true;
+    },
+    error: (player, msg) => log("spine error:", msg),
+  });
+</script>
+</body>
+</html>
