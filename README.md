@@ -1,7 +1,7 @@
 ## bawallpaper-linux
 Interactive Blue Archive L2D wallpapers for Linux-based systems.
 
-[![preview](https://i.imageupload.app/2c8b7eab05b8af2e706f.gif)](https://imageupload.app/en/i/2c8b7eab05b8af2e706f)
+![preview](preview.gif)
 
 ## Requirements (example for Debian/Ubuntu)
 ```bash
