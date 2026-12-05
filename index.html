@@ -2,34 +2,79 @@
 <html>
 <head>
 <meta charset="utf-8">
-<link rel="stylesheet" href="spine/spine-player.css">
+<script>
+  // pick the runtime ver matching the skeleton export: rt=3.8 or rt=4.2
+  const RT = new URLSearchParams(location.search).get("rt") || "3.8";
+  document.write(`<link rel="stylesheet" href="spine/${RT}/spine-player.css">`);
+</script>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
   #stage { position: fixed; inset: 0; }
   #dbg { position: fixed; border: 2px solid #f0f; border-radius: 50%; pointer-events: none; display: none; z-index: 10; }
+
+  #stage canvas {
+    visibility: hidden; /*if logo disabled */
+}
+
 </style>
 </head>
 <body>
 <div id="stage"></div>
 <div id="dbg"></div>
-<script src="spine/spine-player.js"></script>
+<script>document.write(`<script src="spine/${RT}/spine-player.js"><\/script>`);</script>
 <script>
   const q = new URLSearchParams(location.search);
   const num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d);
-  const FPS = num("fps", 30); // 0 = no limit
-if (FPS > 0) {
+  const ACTIVE_FPS = num("fps", 60);
+  const FPS_IDLE = num("fps_idle", 15);
+  const ACTIVITY_TIMER = num("activity_timer", 30000);
+  const HIDDEN_FPS = 1;
+
+  let targetFPS = ACTIVE_FPS;
+  let lastFrame = 0;
+  let lastActivity = performance.now();
+
   const raf = window.requestAnimationFrame.bind(window);
-  let last = 0;
-  window.requestAnimationFrame = (cb) =>
-    setTimeout(() => raf((t) => { last = performance.now(); cb(t); }),
-      Math.max(0, 1000 / FPS - (performance.now() - last) - 8));
-}
+
+  function markActivity() {
+      lastActivity = performance.now();
+      targetFPS = ACTIVE_FPS;
+  }
+
+  ["mousemove", "mousedown", "keydown", "touchstart", "wheel"]
+      .forEach(event => {
+          window.addEventListener(event, markActivity, { passive: true });
+      });
+
+  document.addEventListener("visibilitychange", () => {
+      targetFPS = document.hidden ? HIDDEN_FPS : ACTIVE_FPS;
+      lastActivity = performance.now();
+  });
+
+  window.requestAnimationFrame = (cb) => {
+      const delay = Math.max(
+          0,
+          1000 / Math.max(targetFPS, 1) -
+          (performance.now() - lastFrame)
+      );
+
+      return setTimeout(() => {
+          raf((time) => {
+              lastFrame = performance.now();
+
+              if (!document.hidden &&
+                  performance.now() - lastActivity > ACTIVITY_TIMER) {
+                  targetFPS = FPS_IDLE;
+              }
+
+              cb(time);
+          });
+      }, delay);
+  };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-  // <helpers> pure functions, no DOM/spine access
   const pad2 = (n) => String(n).padStart(2, "0");
 
-  // Talk_01_A/M, Talk_02_A/M ... -> [1, 2, ...]
   function talkIndices(names) {
     const set = new Set();
     for (const n of names) {
@@ -39,8 +84,6 @@ if (FPS > 0) {
     return [...set].sort((a, b) => a - b);
   }
 
-  // Pat_01_A (intro) -> Pat_02_A (loop) -> PatEnd_01_A (end); same for _M.
-  // Some students have variants: Pat2_01_A, ...
   function touchVariants(names, prefix) {
     const re = new RegExp(`^${prefix}(\\d*)_01(_[AM])?$`, "i");
     const v = new Set();
@@ -51,7 +94,7 @@ if (FPS > 0) {
     return v.size ? [...v] : [""];
   }
   function touchNames(prefix, suffix, variant) {
-    const bare = suffix === "_M"; // mouth clips are sometimes stored without _M
+    const bare = suffix === "_M";
     const name = prefix + variant;
     const ends = [`${name}End_01`, `${name}_End_01`, ...(variant ? [`${prefix}End${variant}_01`] : [])];
     return {
@@ -62,7 +105,6 @@ if (FPS > 0) {
   }
   // </helpers>
 
-  // Forward logs to the terminal (script message handler in ba-wallpaper.py)
   const log = (...a) => {
     const s = a.join(" ");
     console.log(s);
@@ -73,27 +115,30 @@ if (FPS > 0) {
   if (q.get("bg")) document.body.style.background = q.get("bg");
   const stage = document.getElementById("stage");
 
-  // Pointer position, normalized to the screen (0..1). Fed by Python (global
-  // cursor) and by mousemove (works in --window mode).
   let ptr = null;
-  window.setPointer = (x, y) => { ptr = { x, y }; };
+  window.setPointer = (x, y) => {
+    ptr = { x, y };
+    markActivity();
+  };
   window.addEventListener("mousemove", (e) => {
     ptr = { x: e.clientX / innerWidth, y: e.clientY / innerHeight };
   });
 
-  // Tracks used for interactions (same layout as the game's own setup)
   const TRACK_TALK_BODY = 20, TRACK_TALK_MOUTH = 21, TRACK_TOUCH_MOUTH = 22, TRACK_TOUCH_BODY = 23;
 
-  if (typeof spine === "undefined") { /* node test harness only */ }
+  if (typeof spine === "undefined") {  }
   else new spine.SpinePlayer("stage", {
-    skelUrl: "/model/" + q.get("skel"),
+    [RT.startsWith("4") ? "binaryUrl" : "skelUrl"]: "/model/" + q.get("skel"),
     atlasUrl: "/model/" + q.get("atlas"),
-    alpha: true,
+    alpha: q.get("alpha") === "0",
     backgroundColor: "#00000000",
     premultipliedAlpha: q.get("pma") === "1",
-    showControls: false,
+    showControls: q.get("debug") === "0", //debug
     showLoading: false,
     success: (player) => {
+      if (player.canvas) {
+          player.canvas.style.visibility = "visible"; //if logo disabled
+      }
       const skel = player.skeleton;
       const st = player.animationState;
       const names = skel.data.animations.map((a) => a.name);
@@ -109,14 +154,19 @@ if (FPS > 0) {
         names.find((n) => /idle/i.test(n) && !/start/i.test(n)) ||
         names[0];
 
-      // cover: fill the screen, crop the overflow (fx/fy choose what stays)
-      // contain: show everything, the background color fills the rest
-      const b = player.calculateAnimationViewport(idle);
+
+      let b;
+      if (RT.startsWith("4")) {
+        b = {};
+        player.calculateAnimationViewport(skel.data.findAnimation(idle), b);
+      } else {
+        b = player.calculateAnimationViewport(idle);
+      }
       const aspect = stage.clientWidth / stage.clientHeight;
       const fit = q.get("fit") || "cover";
       const zoom = num("zoom", 1);
-      const fx = num("fx", 0.5); // 0 = keep left side, 1 = keep right side
-      const fy = num("fy", 0.3); // 0 = keep top, 1 = keep bottom
+      const fx = num("fx", 0.5);
+      const fy = num("fy", 0.3);
       let vp = b;
       if (fit === "cover") {
         let vw, vh;
@@ -135,14 +185,28 @@ if (FPS > 0) {
         padLeft: 0, padRight: 0, padTop: 0, padBottom: 0, transitionTime: 0.001,
       });
       player.setAnimation(idle, true);
+      // 4.x leaves the player paused when success() already started an animation
+      if (player.paused) player.play();
     //  log("idle:", idle, "viewport:", JSON.stringify(vp));
 
       // Optional lobby intro: Start_Idle_01 (carries its own voice line), then idle
+      let introPlaying = false;
       const introName = names.find((n) => n.toLowerCase() === "start_idle_01");
+
       if (q.get("intro") === "1" && introName) {
-        st.setAnimation(0, introName, false);
-        st.addAnimation(0, idle, true, 0);
-        log("intro:", introName);
+          introPlaying = true;
+
+          const entry = st.setAnimation(0, introName, false);
+          st.addAnimation(0, idle, true, 0);
+
+          entry.listener = {
+              complete: () => {
+                  introPlaying = false;
+                //  log("intro: finished");
+              },
+          };
+
+      //    log("intro:", introName);
       }
 
       // ---------- voice ----------
@@ -267,9 +331,6 @@ function unlockVoice() {
   //    log("related bones:", skel.bones.map((x) => x.data.name)
   //        .filter((n) => /eye|neck|head|halo|face|touch/i.test(n)).join(", "));
 
-      // Offsets are applied on top of whatever the animation wrote this frame.
-      // If the animation did not touch the bone, its value is still the one we
-      // wrote last frame, so we keep the remembered base instead of stacking.
       const mk = (bone) => bone && { bone, bx: bone.x, by: bone.y, br: bone.rotation, lx: NaN, ly: NaN, lr: NaN };
       const apply = (t, dx, dy, dr) => {
         const bn = t.bone;
@@ -417,7 +478,11 @@ function unlockVoice() {
       });
       window.addEventListener("mouseup", endPat);
       window.addEventListener("blur", endPat);
-      window.addEventListener("click", () => { if (!downWasPat) playTalk(); });
+      window.addEventListener("click", () => {
+          if (!downWasPat && !introPlaying) {
+              playTalk();
+          }
+      });
 
       // ---------- per-frame look-at / head follow ----------
       const dbg = q.get("dbg") === "1" ? document.getElementById("dbg") : null;

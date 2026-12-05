@@ -1,0 +1,22 @@
+Render:
+  fx: 0.5
+  fy: 0.3
+  zoom: 1.0
+  fit: 'cover'
+  monitor: 0
+  slideshow: true
+  below: false
+  no_hwaccel: false
+  alpha: false
+  intro: true
+  fps: 45
+  fps_idle: 15
+  activity_timer: 30000
+  debug: false
+
+Audio:
+  voice_on: true
+  voice-volume: 0.65
+
+model:
+  path: 'assets/models/koharu_home/'

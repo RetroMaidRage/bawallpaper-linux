@@ -27,7 +27,7 @@ except ValueError:
     gi.require_version("WebKit2", "4.0")
 try:
     gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import GtkLayerShell   # must come before Gtk/Gdk
+    from gi.repository import GtkLayerShell
 except (ValueError, ImportError):
     GtkLayerShell = None
 
@@ -99,9 +99,10 @@ def ConfigParams():
 
     cfg_model = os.path.realpath(cfg_model)
     print("Using model:", cfg_model)
+
     return cfg_model
 
-def hypr_cursor():
+def hypr_cursor(): #idk actually if this one works
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     if not sig:
         return None
@@ -126,8 +127,6 @@ def hypr_cursor():
         return None
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    """Serve the app dir at / and the model dir at /model/."""
-
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
         super().end_headers()
@@ -180,6 +179,56 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def _read_string(buf, pos):
+    n, shift = 0, 0
+    while True:
+        b = buf[pos]; pos += 1
+        n |= (b & 0x7F) << shift
+        if not b & 0x80:
+            break
+        shift += 7
+    if n <= 1:
+        return "", pos
+    return buf[pos:pos + n - 1].decode("utf8", "replace"), pos + n - 1
+
+
+def spine_version(skel_path):
+    with open(skel_path, "rb") as f:
+        head = f.read(256)
+    ver = re.compile(r"^(\d+)\.(\d+)")
+    if head[:1] == b"{":
+        m = re.search(r'"spine"\s*:\s*"(\d+\.\d+)', head.decode("utf8", "replace"))
+        return m.group(1) if m else None
+    try:
+        m = ver.match(_read_string(head, 8)[0])
+        if m and int(m.group(1)) >= 4:
+            return f"{m.group(1)}.{m.group(2)}"
+    except IndexError:
+        pass
+    try:
+        m = ver.match(_read_string(head, _read_string(head, 0)[1])[0])
+        if m:
+            return f"{m.group(1)}.{m.group(2)}"
+    except IndexError:
+        pass
+    return None
+
+
+def runtime_for(model_dir, skel):
+    v = spine_version(os.path.join(model_dir, skel))
+    rt = "4.2" if v and v.startswith("4") else "3.8"
+    if v not in (None, "3.8", "4.2"):
+        print(f"skeleton version {v}, using runtime {rt}", flush=True)
+    return rt
+
+
+def atlas_pma(model_dir, atlas):
+    try:
+        with open(os.path.join(model_dir, atlas), encoding="utf8", errors="replace") as f:
+            return "pma: true" in f.read()
+    except OSError:
+        return False
+
 def find_first(directory, patterns):
     for pattern in patterns:
         hits = sorted(glob.glob(os.path.join(directory, pattern)))
@@ -190,7 +239,8 @@ def find_first(directory, patterns):
 
 def find_voice_dir(model_dir, skel, explicit):
 
-    char_id = os.path.basename(model_dir).rsplit("_", 1)[0]
+    char_id = os.path.basename(skel).split(".")[0].rsplit("_", 1)[0]
+    #char_id = os.path.basename(model_dir).rsplit("_", 1)[0]
     roots = []
 
     if explicit:
@@ -279,6 +329,8 @@ def switch_model(index):
 
     query["skel"] = new_skel
     query["atlas"] = new_atlas
+    query["rt"] = runtime_for(new_model, new_skel)
+    query["pma"] = "1" if (args.pma or atlas_pma(new_model, new_atlas)) else "0"
     query["voice"] = "1" if VOICE_FILES else "0"
 
     print(
@@ -319,6 +371,8 @@ def main():
                     help="cover: vertical focus, 0=top .. 1=bottom")
 
     ap.add_argument("--pma", action="store_true", help="premultiplied alpha")
+    ap.add_argument("--alpha", action="store_true", help="alpha")
+
     ap.add_argument("--voice-dir", help="VOC_JP dir (or JP_<ID> dir) with .ogg voice lines; "
                                         "default: auto-detect next to the model")
     ap.add_argument("--voice-volume", type=float, default=1.0, help="0..1")
@@ -333,7 +387,7 @@ def main():
     ap.add_argument("--neck", type=float, default=2.5,
                     help="head tilt toward the cursor, degrees (0 = off)")
     ap.add_argument("--patr", type=float, default=1.0, help="size of the head-pat area")
-    ap.add_argument("--debug", action="store_true", help="draw the head-pat area")
+    ap.add_argument("--debug", action="store_true", help="draw the headpat area")
     ap.add_argument("--eyel", help="left eye bone name (default: auto)")
     ap.add_argument("--eyer", help="right eye bone name (default: auto)")
     ap.add_argument("--neckbone", help="neck bone name (default: auto)")
@@ -348,7 +402,9 @@ def main():
     ap.add_argument("--server-only", action="store_true",
                     help="debug: only print the URL, open it in a regular browser")
 
-    ap.add_argument("--fps", type=int, default=30, help="frame cap, 0 = unlimited")
+    ap.add_argument("--fps", type=int, default=60, help="frame cap, 0 = unlimited")
+    ap.add_argument("--fps-idle", type=int, default=15, help="fps when unactive")
+    ap.add_argument("--activity-timer", type=int, default=5000, help="define timer beetween unactivity (ms)")
 
     ap.add_argument("--webkit-opt", help="apply limits to gtkwebview2")
 
@@ -371,11 +427,18 @@ def main():
 
     ap.set_defaults(
 
+        debug=cfg("Render", "debug", 0),
         monitor=cfg("Render", "monitor", 0),
         fit=cfg("Render", "fit", "cover"),
         zoom=cfg("Render", "zoom", 1.0),
         fx=cfg("Render", "fx", 0.5),
         fy=cfg("Render", "fy", 0.3),
+        intro=cfg("Render", "intro", True),
+        alpha=cfg("Render", "alpha", 0),
+
+        fps=cfg("Render", "fps", 60),
+        fps_idle=cfg("Render", "fps_idle", 15),
+        activity_timer=cfg("Render", "activity_timer", 30000),
 
         slideshow=cfg("Render", "slideshow", False),
         below=cfg("Render", "below", False),
@@ -386,6 +449,10 @@ def main():
     )
 
     args = ap.parse_args()
+
+    print("FPS: ", args.fps)
+    print("FPS idle: ", args.fps_idle)
+    print("Activity Timer: ", args.activity_timer)
 
     if not args.model_dir:
         curr_model = ConfigParams()
@@ -414,8 +481,11 @@ def main():
 
     if not skel or not atlas:
         sys.exit(f"No skeleton/atlas found in {MODEL_DIR}; you can use --skel/--atlas")
-    if not os.path.exists(os.path.join(APP_DIR, "spine", "spine-player.js")):
+    rt = runtime_for(MODEL_DIR, skel)
+    if not os.path.exists(os.path.join(APP_DIR, "spine", rt, "spine-player.js")):
         sys.exit("spine/spine-player.js is missing, maybe you should run ./setup.sh first")
+
+    print("runtime ver:", rt)
 
     voice_on = False
 
@@ -430,14 +500,14 @@ def main():
               "Voice: not found, "
               "try pass --voice-dir", flush=True)
 
-    #spine player needs http, not file
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     query = {"skel": skel, "atlas": atlas, "bg": args.bg, "fit": args.fit,
              "zoom": args.zoom, "fx": args.fx, "fy": args.fy,
-             "pma": "1" if args.pma else "0"}
+             "pma": "1" if (args.pma or atlas_pma(MODEL_DIR, atlas)) else "0",
+             "rt": rt}
 
     def change_zoom(delta):
         query["zoom"] = max(0.1, min(5.0, float(query["zoom"]) + delta))
@@ -465,6 +535,9 @@ def main():
             query[key] = val
 
     query.update({"fps": args.fps})
+    query.update({"fps_idle": args.fps_idle})
+    query.update({"alpha": "0" if args.alpha else "1"})
+    query.update({"debug": "0" if args.debug else "1"})
 
     url = f"http://127.0.0.1:{port}/index.html?{urllib.parse.urlencode(query)}"
 
@@ -546,7 +619,7 @@ def main():
         win.set_default_size(geo.width, geo.height)
         win.move(geo.x, geo.y)
 
-    if args.webkit_opt:
+    if args.webkit_opt: #actually idk if this helps, I tried several times but seems nothing changes
         try:
 
             WebKit2.WebContext.get_default().set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
