@@ -4,7 +4,7 @@ set -e
 
 cd "$(dirname "$0")"
 
-mkdir -p spine/3.8 spine/4.2
+mkdir -p spine/3.8 spine/4.2 assets/models assets/audio
 
 B38="https://raw.githubusercontent.com/EsotericSoftware/spine-runtimes/3.8/spine-ts"
 curl -fL -o spine/3.8/spine-player.js  "$B38/build/spine-player.js"
@@ -18,7 +18,7 @@ cp "$tmp/package/dist/iife/spine-player.js"  spine/4.2/
 cp "$tmp/package/dist/spine-player.css"      spine/4.2/
 rm -rf "$tmp"
 
-echo "ok: spine-player ($BRANCH) installed into spine/"
+echo "ok: spine-player installed into spine/"
 
 echo "getting assets from respectZ github..."
 
