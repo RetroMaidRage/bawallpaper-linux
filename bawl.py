@@ -87,7 +87,6 @@ config = Config(os.path.join(APP_DIR, "bawallpaper.yaml"))
 def cfg(section, key, default=None):
     return config.data.get(section, {}).get(key, default)
 
-
 def ConfigParams():
     cfg_model = cfg("model", "path")
 
@@ -480,10 +479,10 @@ def main():
     atlas = args.atlas or find_first(MODEL_DIR, ["*.atlas", "*.atlas.txt"])
 
     if not skel or not atlas:
-        sys.exit(f"No skeleton/atlas found in {MODEL_DIR}; you can use --skel/--atlas")
+        sys.exit(f"\nNo skeleton/atlas found in {MODEL_DIR}; maybe you should put assets into assets/models; or you can use --model-dir | --skel | --atlas")
     rt = runtime_for(MODEL_DIR, skel)
     if not os.path.exists(os.path.join(APP_DIR, "spine", rt, "spine-player.js")):
-        sys.exit("spine/spine-player.js is missing, maybe you should run ./setup.sh first")
+        sys.exit("\nspine/spine-player.js is missing, maybe you should run ./setup.sh first")
 
     print("runtime ver:", rt)
 
@@ -557,7 +556,7 @@ def main():
     win = Gtk.Window()
     win.set_title("ba-wallpaper")
 
-    def on_key_press(widget, event):
+    def on_key_press(widget, event):  #probably didn't work in wayland
         key = event.keyval
 
         if args.slideshow:
@@ -619,7 +618,7 @@ def main():
         win.set_default_size(geo.width, geo.height)
         win.move(geo.x, geo.y)
 
-    if args.webkit_opt: #actually idk if this helps, I tried several times but seems nothing changes
+    if args.webkit_opt: #actually idk if this helps, I tried but seems nothing changes
         try:
 
             WebKit2.WebContext.get_default().set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)

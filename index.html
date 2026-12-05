@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <script>
-  // pick the runtime ver matching the skeleton export: rt=3.8 or rt=4.2
+  //pick the runtime ver matching the skeleton export: rt=3.8 or rt=4.2
+  //most functions and calcutations here vibecoded since I hate javascript and every kind of web development and also sucks in math xd
   const RT = new URLSearchParams(location.search).get("rt") || "3.8";
   document.write(`<link rel="stylesheet" href="spine/${RT}/spine-player.css">`);
 </script>
@@ -25,7 +26,8 @@
 <script>
   const q = new URLSearchParams(location.search);
   const num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d);
-  const ACTIVE_FPS = num("fps", 60);
+
+  const ACTIVE_FPS = num("fps", 45);
   const FPS_IDLE = num("fps_idle", 15);
   const ACTIVITY_TIMER = num("activity_timer", 30000);
   const HIDDEN_FPS = 1;
@@ -173,7 +175,6 @@
         if (b.width / b.height > aspect) { vh = b.height; vw = vh * aspect; }
         else { vw = b.width; vh = vw / aspect; }
         vw /= zoom; vh /= zoom;
-        // Spine world is y-up, so "keep top" means a larger viewport y
         vp = {
           x: b.x + (b.width - vw) * fx,
           y: b.y + (b.height - vh) * (1 - fy),
@@ -189,7 +190,6 @@
       if (player.paused) player.play();
     //  log("idle:", idle, "viewport:", JSON.stringify(vp));
 
-      // Optional lobby intro: Start_Idle_01 (carries its own voice line), then idle
       let introPlaying = false;
       const introName = names.find((n) => n.toLowerCase() === "start_idle_01");
 
@@ -209,8 +209,7 @@
       //    log("intro:", introName);
       }
 
-      // ---------- voice ----------
-    // ---------- voice ----------
+    //----------voice----------
       let voice = new Audio();
       let voiceUnlocked = false;
       let pendingVoice = null;
@@ -232,7 +231,6 @@
           });
       }
 
-      // Unlock audio from an actual user interaction.
 function unlockVoice() {
     if (voiceUnlocked) return;
 

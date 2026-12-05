@@ -4,7 +4,7 @@ Render:
   zoom: 1.0
   fit: 'cover'
   monitor: 0
-  slideshow: true
+  slideshow: false
   below: false
   no_hwaccel: false
   alpha: false
